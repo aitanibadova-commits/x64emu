@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [g++, clang++]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build (release and sanitizers)
+        env:
+          CXX: ${{ matrix.compiler }}
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=Debug -DX64EMU_SANITIZE=ON
+          cmake --build build -j
+          cmake --build build-asan -j
+      - name: Tests under ASan + UBSan (includes the differential test against this CPU)
+        run: ./build-asan/x64emu-tests
+      - name: Rebuild the examples from source and test again
+        run: |
+          examples/build.sh
+          git status --short examples
+          ./build/x64emu-tests
+      - name: Example reports
+        run: |
+          ./build/x64emu examples/xor_hello.bin
+          ./build/x64emu --json examples/two_stage.bin
+          ./build/x64emu examples/primes
