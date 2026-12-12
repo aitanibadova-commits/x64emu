@@ -12,7 +12,7 @@ jobs:
       matrix:
         compiler: [g++, clang++]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Build (release and sanitizers)
         env:
           CXX: ${{ matrix.compiler }}

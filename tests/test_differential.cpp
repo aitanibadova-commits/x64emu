@@ -48,11 +48,18 @@ public:
         auto tail = hexbytes("9c 8f 43 18 48 89 03 48 89 4b 08 48 89 53 10 5b c3");
         code.insert(code.end(), tail.begin(), tail.end());
         mem_ = mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        std::memcpy(mem_, code.data(), code.size());
+        // the code starts 16 bytes into the page: clang's -fsanitize=function reads the 8 bytes
+        // in front of every indirectly called function
+        std::memcpy(static_cast<char*>(mem_) + 16, code.data(), code.size());
         mprotect(mem_, 4096, PROT_READ | PROT_EXEC);
     }
     ~Native() { munmap(mem_, 4096); }
-    void run(State& s) const { reinterpret_cast<void (*)(State*)>(mem_)(&s); }
+#if defined(__clang__)
+    __attribute__((no_sanitize("function")))
+#endif
+    void run(State& s) const {
+        reinterpret_cast<void (*)(State*)>(static_cast<char*>(mem_) + 16)(&s);
+    }
 
 private:
     void* mem_;
