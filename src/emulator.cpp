@@ -44,7 +44,7 @@ constexpr std::int64_t sext(std::uint64_t v, int size) {
 inline bool parity(std::uint64_t v) { return (std::popcount(static_cast<unsigned>(v & 0xff)) & 1) == 0; }
 
 enum class Op : std::uint16_t {
-    Unknown,
+    Unknown, FpuStoreCw, FpuStoreSw,
     Mov, Movabs, Movzx, Movsx, Movsxd, Lea, Xchg, Push, Pop, Leave, Bswap,
     Add, Adc, Sub, Sbb, And, Or, Xor, Cmp, Test, Inc, Dec, Neg, Not,
     Mul, Imul, Div, Idiv,
@@ -97,7 +97,8 @@ const std::unordered_map<std::string_view, Decoded>& op_table() {
             {"popf", {Op::Popf, 0}}, {"nop", {Op::Nop, 0}}, {"endbr64", {Op::Nop, 0}}, {"endbr32", {Op::Nop, 0}},
             {"pause", {Op::Nop, 0}}, {"lfence", {Op::Nop, 0}}, {"mfence", {Op::Nop, 0}}, {"sfence", {Op::Nop, 0}},
             {"prefetchnta", {Op::Nop, 0}}, {"prefetcht0", {Op::Nop, 0}}, {"prefetcht1", {Op::Nop, 0}},
-            {"prefetcht2", {Op::Nop, 0}}, {"prefetchw", {Op::Nop, 0}}, {"fwait", {Op::Nop, 0}},
+            {"prefetcht2", {Op::Nop, 0}}, {"prefetchw", {Op::Nop, 0}}, {"fwait", {Op::Nop, 0}}, {"fninit", {Op::Nop, 0}}, {"fnclex", {Op::Nop, 0}}, {"fldcw", {Op::Nop, 0}},
+            {"fnstcw", {Op::FpuStoreCw, 0}}, {"fstcw", {Op::FpuStoreCw, 0}}, {"fnstsw", {Op::FpuStoreSw, 0}}, {"fstsw", {Op::FpuStoreSw, 0}},
             {"syscall", {Op::Syscall, 0}}, {"int", {Op::Int, 0}}, {"int3", {Op::Int3, 0}}, {"hlt", {Op::Hlt, 0}},
             {"ud2", {Op::Ud, 0}}, {"ud0", {Op::Ud, 0}}, {"ud1", {Op::Ud, 0}}, {"cpuid", {Op::Cpuid, 0}},
             {"rdtsc", {Op::Rdtsc, 0}}, {"xgetbv", {Op::Xgetbv, 0}},
@@ -729,7 +730,9 @@ struct Exec {
                 break;
             }
             case Op::Nop: break;
-            case Op::Syscall: e.do_syscall(); break;
+            case Op::FpuStoreCw: put(0, 0x037f); break;   // x87 is not emulated; report the default control word
+            case Op::FpuStoreSw: put(0, 0); break;
+            case Op::Syscall: if (e.os == Emulator::Os::Windows) e.windows_syscall(); else e.do_syscall(); break;
             case Op::Int: {
                 const auto vec = static_cast<std::uint64_t>(in.ops[0].imm & 0xff);
                 SyscallEvent ev;
@@ -932,6 +935,19 @@ bool Emulator::step() {
         return false;
     }
     const std::uint64_t pc = cpu_.rip;
+    if (auto h = hooks_.find(pc); h != hooks_.end()) {
+        // emulated API: runs on the host, then returns to the caller like a function
+        current_rip_ = pc;
+        ++icount_;
+        const Cpu before = cpu_;
+        try {
+            h->second(*this);
+        } catch (const Fault& f) {
+            cpu_ = before;
+            stop(StopReason::Fault, f.what());
+        }
+        return stop_ == StopReason::Running;
+    }
     try {
         Instruction insn;
         if (auto it = icache_.find(pc); it != icache_.end()) {

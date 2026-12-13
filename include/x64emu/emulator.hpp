@@ -3,6 +3,9 @@
 #include <array>
 #include <cstdint>
 #include <cstdio>
+#include <functional>
+#include <memory>
+#include <string_view>
 #include <map>
 #include <string>
 #include <unordered_map>
@@ -106,6 +109,30 @@ public:
 
     std::uint64_t pid = 4242;
 
+    // ---- extension points used by OS layers (see windows.hpp) ----
+    enum class Os { Linux, Windows };
+    Os os = Os::Linux;                       // selects the system-call personality
+    std::shared_ptr<void> os_state;          // owned OS-layer state
+
+    // A host-side handler that runs instead of guest code when rip reaches `addr`
+    // (API emulation). The handler must set rip (normally by popping the return address).
+    using Hook = std::function<void(Emulator&)>;
+    void add_hook(std::uint64_t addr, Hook hook) { hooks_[addr] = std::move(hook); }
+    bool has_hook(std::uint64_t addr) const { return hooks_.count(addr) > 0; }
+
+    void record(SyscallEvent ev) {
+        if (syscalls_.size() < 100000) syscalls_.push_back(std::move(ev));
+    }
+    void write_output(std::string_view data, bool to_stderr = false) {
+        std::string& sink = to_stderr ? err_ : out_;
+        if (sink.size() < opts_.max_output) sink.append(data.substr(0, opts_.max_output - sink.size()));
+    }
+    void finish(StopReason r, std::string detail = {}, int exit_code = 0) {
+        exit_code_ = exit_code;
+        stop(r, std::move(detail));
+    }
+    std::uint64_t current_rip() const { return current_rip_; }
+
 private:
     friend struct Exec;
     void stop(StopReason r, std::string detail = {});
@@ -135,6 +162,9 @@ private:
     std::unordered_map<std::uint64_t, std::vector<bool>> written_;
     std::unordered_map<std::uint64_t, std::uint64_t> page_writer_;
     std::uint64_t current_rip_ = 0;
+
+    std::unordered_map<std::uint64_t, Hook> hooks_;
+    void windows_syscall();
 
     // decoded-instruction cache, invalidated by writes to the page
     std::unordered_map<std::uint64_t, x64dis::Instruction> icache_;

@@ -1,4 +1,5 @@
 // x64emu: run untrusted x86-64 code inside an emulator and report what it does.
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -11,6 +12,7 @@
 #include "x64dis/decoder.hpp"
 #include "x64emu/emulator.hpp"
 #include "x64emu/loader.hpp"
+#include "x64emu/windows.hpp"
 
 using namespace x64emu;
 
@@ -24,7 +26,8 @@ void usage() {
         "executed natively and system calls are never passed to the host: they are recorded.\n"
         "\n"
         "options:\n"
-        "  --raw            treat the input as raw code even if it looks like ELF\n"
+        "  --raw            treat the input as raw code even if it looks like ELF or PE\n"
+        "  --windows        run raw code in an emulated Windows process (TEB/PEB, system DLLs)\n"
         "  --base ADDR      load address for raw code (default 0x400000)\n"
         "  --entry OFF      entry offset into raw code (default 0)\n"
         "  --max N          stop after N instructions (default 50,000,000)\n"
@@ -84,19 +87,36 @@ std::vector<std::string> summarize(const Emulator& emu) {
     };
     if (!emu.layers().empty())
         add("generates code at runtime and executes it (" + std::to_string(emu.layers().size()) + " layer" + (emu.layers().size() > 1 ? "s" : "") + "): packed or encoded payload");
+    std::size_t resolved = 0;
     for (const auto& s : emu.syscalls()) {
+        const std::string api = s.name.substr(s.name.find('!') == std::string::npos ? 0 : s.name.find('!') + 1);   // Windows: "dll!Function"
         if (s.tag == "network" && (s.name == "connect" || s.name == "bind")) add("network: " + s.name + " " + s.detail.substr(s.detail.find(',') == std::string::npos ? 0 : s.detail.find(',') + 2));
+        if (s.tag == "network" && s.name.find('!') != std::string::npos && api != "socket" && api != "WSASocketA" && api != "InternetOpenA" && api != "WinHttpOpen")
+            add("network: " + api + " " + s.detail);
+        if (s.tag == "injection") add("process injection API: " + api + " " + s.detail);
+        if (s.tag == "registry" && s.detail.find("[autostart location]") != std::string::npos) add("persistence through an autostart registry key: " + s.detail.substr(0, s.detail.find("  [")));
+        else if (s.tag == "registry" && api.starts_with("RegSetValue")) add("modifies the registry: " + s.detail);
+        if (s.tag == "persistence" && api.starts_with("CreateService")) add("installs a service: " + s.detail);
+        if (s.tag == "mutex" && api.starts_with("CreateMutex")) add("creates mutex " + s.detail + " (infection marker / single-instance check)");
+        if (s.tag == "spy") add("input monitoring (keylogger pattern): " + api);
+        if (s.tag == "crypto" && (api == "CryptEncrypt" || api == "CryptGenKey" || api == "CryptImportKey")) add("encrypts data with CryptoAPI (" + api + ")");
+        if (s.tag == "evasion") add("direct system calls that bypass API monitoring");
+        if (s.tag == "memory" && (s.detail.find("PAGE_EXECUTE_READWRITE") != std::string::npos)) add("allocates RWX memory (" + api + ")");
+        if (s.tag == "memory" && s.detail.find("made executable") != std::string::npos && s.name.find('!') != std::string::npos) add("makes writable memory executable (" + api + ")");
+        if (s.tag == "resolve" && api == "GetProcAddress") ++resolved;
+        if (s.tag == "ui") add("shows a message box: " + s.detail);
         if (s.tag == "network" && s.name == "dup2" && s.detail.find("reverse-shell") != std::string::npos) add("redirects stdin/stdout/stderr to a socket (reverse shell pattern)");
         if (s.tag == "exec") add("tries to execute: " + s.detail);
-        if (s.tag == "file") add("file access: " + s.name + " " + s.detail);
-        if (s.tag == "anti-debug") add("anti-debugging: " + s.name + " " + s.detail);
-        if (s.tag == "privilege") add("privilege change attempt: " + s.name);
+        if (s.tag == "file") add("file access: " + api + " " + s.detail);
+        if (s.tag == "anti-debug") add("anti-debugging: " + api + " " + s.detail);
+        if (s.tag == "privilege" && api != "OpenProcessToken") add("privilege change attempt: " + api + (s.detail.empty() ? "" : " " + s.detail));
         if (s.name == "mprotect" && s.detail.find("made executable") != std::string::npos) add("makes writable memory executable (mprotect)");
         if (s.name == "mmap" && s.detail.find("RWX") != std::string::npos) add("allocates RWX memory (mmap)");
         if (s.name == "cpuid") add("fingerprints the CPU (cpuid)");
         if (s.tag == "legacy") add("uses the legacy int 0x80 system call interface");
         if (s.tag == "process" && (s.name == "fork" || s.name == "clone" || s.name == "vfork")) add("tries to create a process (" + s.name + ")");
     }
+    if (resolved >= 3) add("resolves " + std::to_string(resolved) + " APIs at run time (GetProcAddress)");
     if (!emu.stdout_data().empty()) add("writes " + std::to_string(emu.stdout_data().size()) + " bytes to stdout");
     return out;
 }
@@ -114,13 +134,19 @@ void print_text(const Emulator& emu, const std::string& input, const std::string
     const auto& sc = emu.syscalls();
     if (!sc.empty()) {
         std::printf("\nsystem calls and probes (%zu):\n", sc.size());
-        std::printf("  %-10s %-14s %-16s %-10s %s\n", "insn", "rip", "call", "result", "details");
+        std::size_t width = 16;
+        for (const auto& s : sc) width = std::max(width, std::min<std::size_t>(s.name.size(), 34));
+        const bool win = emu.os == Emulator::Os::Windows;
+        std::printf("  %-10s %-14s %-*s %-10s %s\n", "insn", "rip", static_cast<int>(width), "call", "result", "details");
         std::size_t shown = 0;
         for (const auto& s : sc) {
             if (++shown > 200) { std::printf("  ... %zu more\n", sc.size() - 200); break; }
-            std::printf("  %-10llu %-14s %-16s %-10lld %s%s\n", static_cast<unsigned long long>(s.index), hex(s.rip).c_str(),
-                        s.name.c_str(), static_cast<long long>(s.result), s.tag.empty() || s.tag == "io" ? "" : ("[" + s.tag + "] ").c_str(),
-                        s.detail.c_str());
+            // Windows results are handles, pointers and HRESULT/NTSTATUS codes: hex reads better
+            const std::string result = win && (s.result < 0 || s.result > 0xffff) ? hex(static_cast<std::uint64_t>(s.result) & (s.result >> 32 == 0 || s.result >> 32 == -1 ? 0xffffffffull : ~0ull))
+                                                                                   : std::to_string(s.result);
+            const std::string tag = s.tag.empty() || s.tag == "io" ? "" : "[" + s.tag + "] ";
+            std::printf("  %-10llu %-14s %-*s %-10s %s%s\n", static_cast<unsigned long long>(s.index), hex(s.rip).c_str(),
+                        static_cast<int>(width), s.name.c_str(), result.c_str(), tag.c_str(), s.detail.c_str());
         }
     }
 
@@ -195,7 +221,7 @@ void print_json(const Emulator& emu, const std::string& input, const std::string
 int main(int argc, char** argv) {
     Options opts;
     RawOptions raw;
-    bool force_raw = false, json = false;
+    bool force_raw = false, json = false, windows = false;
     std::string input, dump_dir;
     std::vector<std::string> guest_args;
     for (int i = 1; i < argc; ++i) {
@@ -206,6 +232,7 @@ int main(int argc, char** argv) {
         };
         if (a == "--") { for (++i; i < argc; ++i) guest_args.emplace_back(argv[i]); break; }
         else if (a == "--raw") force_raw = true;
+        else if (a == "--windows") windows = true;
         else if (a == "--base") raw.base = std::stoull(next(), nullptr, 0);
         else if (a == "--entry") raw.entry_offset = std::stoull(next(), nullptr, 0);
         else if (a == "--max") opts.max_instructions = std::stoull(next(), nullptr, 0);
@@ -226,14 +253,20 @@ int main(int argc, char** argv) {
     Emulator emu(opts);
     std::string kind;
     try {
-        if (!force_raw && is_elf(data)) {
+        if (!force_raw && is_pe(data)) {
+            std::string cmdline = std::filesystem::path(input).filename().string();
+            for (const auto& g : guest_args) cmdline += " " + g;
+            load_pe(emu, data, cmdline);
+            kind = "Windows PE executable";
+        } else if (!force_raw && is_elf(data)) {
             std::vector<std::string> args{std::filesystem::path(input).filename().string()};
             args.insert(args.end(), guest_args.begin(), guest_args.end());
             load_elf(emu, data, args);
             kind = "static ELF executable";
         } else {
-            load_raw(emu, data, raw);
-            kind = "raw code at " + hex(raw.base);
+            if (windows) load_windows_shellcode(emu, data, raw.base);
+            else load_raw(emu, data, raw);
+            kind = "raw code at " + hex(raw.base) + (windows ? " in an emulated Windows process" : "");
         }
     } catch (const std::exception& e) {
         std::fprintf(stderr, "x64emu: %s\n", e.what());

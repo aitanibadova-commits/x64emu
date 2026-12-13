@@ -13,6 +13,8 @@ jobs:
         compiler: [g++, clang++]
     steps:
       - uses: actions/checkout@v5
+      - name: Install MinGW-w64 (Windows test fixtures)
+        run: sudo apt-get update && sudo apt-get install -y mingw-w64
       - name: Build (release and sanitizers)
         env:
           CXX: ${{ matrix.compiler }}
@@ -33,3 +35,5 @@ jobs:
           ./build/x64emu examples/xor_hello.bin
           ./build/x64emu --json examples/two_stage.bin
           ./build/x64emu examples/primes
+          ./build/x64emu build/win/behavior.exe
+          ./build/x64emu --windows build/win/peb_walk.bin
