@@ -1,8 +1,12 @@
 name: Release binaries
 
-# Builds static Linux and Windows binaries for a release, smoke-tests the Windows build on a
-# real Windows runner, and attaches both archives and SHA256SUMS to the release.
+# Publishes static Linux and Windows binaries for each version:
+# - a push to main whose CMake project VERSION has no release yet creates release v<VERSION>;
+# - a release without binaries (or a manual run for a tag) gets them built and attached.
+# The Windows build is smoke-tested on a real Windows runner before anything is uploaded.
 on:
+  push:
+    branches: [main]
   release:
     types: [published]
   workflow_dispatch:
@@ -14,12 +18,48 @@ on:
 permissions:
   contents: read
 
-env:
-  TAG: ${{ github.event.release.tag_name || inputs.tag }}
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 jobs:
-  linux:
+  prepare:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
+      build: ${{ steps.v.outputs.build }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          if [ -n "$REQUESTED" ]; then
+            tag="$REQUESTED"; build=true
+          else
+            version=$(sed -n 's/^project([^)]*VERSION \([0-9][0-9.]*\).*/\1/p' CMakeLists.txt | head -1)
+            tag="v$version"
+            if gh release view "$tag" > /dev/null 2>&1; then
+              assets=$(gh release view "$tag" --json assets --jq '.assets | length')
+              if [ "$assets" = 0 ]; then build=true; else build=false; fi
+            else
+              gh release create "$tag" --target "$GITHUB_SHA" --title "$tag" --generate-notes
+              build=true
+            fi
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+          echo "$tag: build=$build"
+
+  linux:
+    needs: prepare
+    if: needs.prepare.outputs.build == 'true'
+    runs-on: ubuntu-24.04
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -45,7 +85,11 @@ jobs:
           path: "*.tar.gz"
 
   windows-build:
+    needs: prepare
+    if: needs.prepare.outputs.build == 'true'
     runs-on: ubuntu-24.04
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -68,8 +112,10 @@ jobs:
           path: build-win/x64emu.exe
 
   windows-test:
-    needs: windows-build
+    needs: [prepare, windows-build]
     runs-on: windows-latest
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
     defaults:
       run:
         shell: bash
@@ -100,8 +146,10 @@ jobs:
           path: "*.zip"
 
   publish:
-    needs: [linux, windows-test]
+    needs: [prepare, linux, windows-test]
     runs-on: ubuntu-24.04
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
     permissions:
       contents: write
     steps:

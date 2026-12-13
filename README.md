@@ -251,7 +251,7 @@ binaries, so no compiler or runtime is needed:
 - **Linux x86-64:** `x64emu-<version>-linux-x86_64.tar.gz`
 - **Windows x86-64:** `x64emu-<version>-windows-x86_64.zip`
 
-Both are built by [a workflow](.github/workflows/release.yml) from the tagged source. The Windows
+Both are built by [a workflow](.github/workflows/release.yml) from the tagged source; a version bump in `CMakeLists.txt` publishes a new release. The Windows
 binary is smoke-tested on a Windows runner before it is attached. Compare each download with
 `SHA256SUMS`.
 
