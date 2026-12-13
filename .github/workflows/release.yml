@@ -31,7 +31,7 @@ jobs:
       tag: ${{ steps.v.outputs.tag }}
       build: ${{ steps.v.outputs.build }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - id: v
         env:
           GH_TOKEN: ${{ github.token }}
@@ -61,7 +61,7 @@ jobs:
     env:
       TAG: ${{ needs.prepare.outputs.tag }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           ref: ${{ env.TAG }}
       - name: Build (static)
@@ -79,7 +79,7 @@ jobs:
           d=x64emu-$TAG-linux-x86_64
           mkdir "$d" && cp build/x64emu LICENSE README.md "$d/"
           tar czf "$d.tar.gz" "$d"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: linux
           path: "*.tar.gz"
@@ -91,7 +91,7 @@ jobs:
     env:
       TAG: ${{ needs.prepare.outputs.tag }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           ref: ${{ env.TAG }}
       - name: Cross-compile with MinGW-w64 (static)
@@ -106,7 +106,7 @@ jobs:
           cmake -S . -B build-win -DCMAKE_TOOLCHAIN_FILE=$PWD/mingw.cmake -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXE_LINKER_FLAGS=-static
           cmake --build build-win -j --target x64emu-cli
           x86_64-w64-mingw32-strip build-win/x64emu.exe
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows-exe
           path: build-win/x64emu.exe
@@ -120,10 +120,10 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           ref: ${{ env.TAG }}
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: windows-exe
           path: bin
@@ -140,7 +140,7 @@ jobs:
           d=x64emu-$TAG-windows-x86_64
           mkdir "$d" && cp bin/x64emu.exe LICENSE README.md "$d/"
           7z a "$d.zip" "$d" > /dev/null
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows
           path: "*.zip"
@@ -153,7 +153,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: "{linux,windows}"
           merge-multiple: true
