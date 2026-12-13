@@ -13,6 +13,8 @@ to do, including the payloads it decoded in memory along the way.
 ![decoder](https://img.shields.io/badge/decoder-x64dis-6f42c1)
 ![license](https://img.shields.io/badge/license-MIT-blue)
 
+<img src="docs/demo.gif" width="820" alt="x64emu running a Windows test executable and reporting its API calls">
+
 </div>
 
 ---
