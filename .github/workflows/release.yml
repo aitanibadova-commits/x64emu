@@ -1,0 +1,118 @@
+name: Release binaries
+
+# Builds static Linux and Windows binaries for a release, smoke-tests the Windows build on a
+# real Windows runner, and attaches both archives and SHA256SUMS to the release.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to build"
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  TAG: ${{ github.event.release.tag_name || inputs.tag }}
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.TAG }}
+      - name: Build (static)
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXE_LINKER_FLAGS=-static
+          cmake --build build -j --target x64emu-cli
+          strip build/x64emu
+      - name: Smoke test
+        run: |
+          cd build
+          ./x64emu ../examples/two_stage.bin | tee out.txt
+          grep -q stage3 out.txt
+      - name: Package
+        run: |
+          d=x64emu-$TAG-linux-x86_64
+          mkdir "$d" && cp build/x64emu LICENSE README.md "$d/"
+          tar czf "$d.tar.gz" "$d"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: "*.tar.gz"
+
+  windows-build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.TAG }}
+      - name: Cross-compile with MinGW-w64 (static)
+        run: |
+          sudo apt-get update && sudo apt-get install -y mingw-w64
+          cat > mingw.cmake <<'EOF'
+          set(CMAKE_SYSTEM_NAME Windows)
+          set(CMAKE_C_COMPILER x86_64-w64-mingw32-gcc)
+          set(CMAKE_CXX_COMPILER x86_64-w64-mingw32-g++)
+          set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
+          EOF
+          cmake -S . -B build-win -DCMAKE_TOOLCHAIN_FILE=$PWD/mingw.cmake -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXE_LINKER_FLAGS=-static
+          cmake --build build-win -j --target x64emu-cli
+          x86_64-w64-mingw32-strip build-win/x64emu.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-exe
+          path: build-win/x64emu.exe
+
+  windows-test:
+    needs: windows-build
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.TAG }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-exe
+          path: bin
+      - name: Smoke test on Windows
+        run: |
+          cd bin
+          ./x64emu.exe ../examples/two_stage.bin | tee out.txt
+          grep -q stage3 out.txt
+          ./x64emu.exe ../examples/primes > primes.txt
+          head -6 primes.txt
+          grep -q 'primes below 2000: 303' primes.txt
+      - name: Package
+        run: |
+          d=x64emu-$TAG-windows-x86_64
+          mkdir "$d" && cp bin/x64emu.exe LICENSE README.md "$d/"
+          7z a "$d.zip" "$d" > /dev/null
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: "*.zip"
+
+  publish:
+    needs: [linux, windows-test]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: "{linux,windows}"
+          merge-multiple: true
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum *.tar.gz *.zip > SHA256SUMS
+          cat SHA256SUMS
+          gh release upload "$TAG" *.tar.gz *.zip SHA256SUMS --clobber --repo "$GITHUB_REPOSITORY"

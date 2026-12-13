@@ -243,6 +243,18 @@ handler.
 
 Unknown imports are logged with their first arguments and return 0.
 
+## Download
+
+Each [release](https://github.com/aitanibadova-commits/x64emu/releases) has prebuilt static
+binaries, so no compiler or runtime is needed:
+
+- **Linux x86-64:** `x64emu-<version>-linux-x86_64.tar.gz`
+- **Windows x86-64:** `x64emu-<version>-windows-x86_64.zip`
+
+Both are built by [a workflow](.github/workflows/release.yml) from the tagged source. The Windows
+binary is smoke-tested on a Windows runner before it is attached. Compare each download with
+`SHA256SUMS`.
+
 ## Build
 
 ```sh
